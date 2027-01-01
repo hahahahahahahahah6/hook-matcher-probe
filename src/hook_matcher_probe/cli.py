@@ -15,7 +15,7 @@ import sys
 from . import analyze as A
 from . import semantics as S
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 
 def _format_text(report):
@@ -55,12 +55,16 @@ def _report_to_json(report):
 
 def _load_settings(path):
     try:
-        with open(path, "r", encoding="utf-8") as fh:
+        if path == "-":
+            return json.loads(sys.stdin.read().lstrip("\ufeff")), ""
+        with open(path, "r", encoding="utf-8-sig") as fh:
             return json.load(fh), ""
     except FileNotFoundError:
         return None, "file not found: %s" % path
     except json.JSONDecodeError as exc:
         return None, "invalid JSON in %s: %s" % (path, exc)
+    except UnicodeDecodeError as exc:
+        return None, "invalid UTF-8 in %s: %s" % (path, exc)
     except OSError as exc:
         return None, "cannot read %s: %s" % (path, exc)
 
@@ -90,13 +94,14 @@ def cmd_explain(args):
     print("classified as: %s%s" % (kind, " (%s)" % "|".join(payload)
                                    if kind == "exact" else ""))
     print("event: %s" % args.event)
-    for f in A.explain_matcher(args.matcher, args.event, extra_tools=extra):
+    findings = A.explain_matcher(args.matcher, args.event, extra_tools=extra)
+    for f in findings:
         print("[%s] %s" % (f.severity.upper(), f.reason))
         if f.suggestion:
             print("suggestion: %s" % f.suggestion)
         if f.matched:
             print("would match: %s" % ", ".join(f.matched[:10]))
-    return 0
+    return 1 if any(f.severity in ("never", "error") for f in findings) else 0
 
 
 def build_parser():
@@ -104,6 +109,7 @@ def build_parser():
         prog="probe",
         description="Static probe for Claude Code hook matchers that can "
                     "never fire.")
+    p.add_argument("--version", action="version", version=__version__)
     sub = p.add_subparsers(dest="cmd")
 
     s = sub.add_parser("scan", help="analyze a settings.json file")
@@ -129,7 +135,7 @@ def build_parser():
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     # Shorthand: "probe settings.json ..." == "probe scan settings.json ..."
-    if argv and not argv[0].startswith("-") and argv[0] not in ("scan", "explain"):
+    if argv and (argv[0] == "-" or not argv[0].startswith("-")) and argv[0] not in ("scan", "explain"):
         argv = ["scan"] + argv
     parser = build_parser()
     args = parser.parse_args(argv)
