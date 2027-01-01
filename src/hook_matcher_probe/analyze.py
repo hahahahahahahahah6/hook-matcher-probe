@@ -81,19 +81,41 @@ def _check_exact_part(part, values, label):
 
 def analyze_matcher(event, matcher, extra_tools=()):
     """Analyze one matcher string for an event. Returns [Finding]."""
-    values, label = S.domain_for_event(event, extra_tools)
     display = matcher if matcher is not None else "(omitted)"
+    if matcher is not None and not isinstance(matcher, str):
+        return [Finding("error", event, str(matcher), "matcher must be a string")]
+    values, label = S.domain_for_event(event, extra_tools)
+    kind, payload = S.classify_matcher(matcher)
+
+    if (isinstance(matcher, str) and
+            any(p.strip() != p for p in matcher.split("|")) and
+            all(not p.strip() or S._EXACT_CHARS.fullmatch(p.strip())
+                for p in matcher.split("|"))):
+        trimmed = "|".join(part.strip() for part in matcher.split("|"))
+        return [Finding("never", event, display, "matcher contains whitespace",
+                        "use %r" % trimmed)]
+    if kind == "exact" and "" in payload:
+        matched = list(dict.fromkeys(p for p in payload if values and p in values))
+        return [Finding("warn", event, display, "matcher contains an empty alternative", matched=matched)]
+    if kind == "regex":
+        rx, err = S.compile_regex(payload)
+        if rx is None and err.startswith("cannot verify"):
+            return [Finding("warn", event, display, err + " (JavaScript syntax)")]
+        if rx is None:
+            suggestion = "looks like a glob, not a regex: matchers are exact-or-regex, never globs" if S.looks_like_glob(payload) else ""
+            return [Finding("never", event, display, "invalid regex: %s" % err, suggestion)]
 
     if values is None:
+        if kind == "all":
+            return [Finding("ok", event, display, "matches every %s" % label)]
+        prefix = "looks like a glob; " if kind == "regex" and S.looks_like_glob(payload) else ""
         return [Finding(
             severity="warn",
             event=event,
             matcher=display,
-            reason="matcher domain for %s is open-ended (custom %s); "
+            reason=prefix + "matcher domain for %s is open-ended (custom %s); "
                    "cannot statically verify it will fire" % (event, label),
         )]
-
-    kind, payload = S.classify_matcher(matcher)
 
     if kind == "all":
         return [Finding(
@@ -110,7 +132,8 @@ def analyze_matcher(event, matcher, extra_tools=()):
         for part in parts:
             status, reason, suggestion = _check_exact_part(part, values, label)
             if status == "ok":
-                matched.append(part)
+                if part not in matched:
+                    matched.append(part)
             elif status == "maybe":
                 maybes.append((part, reason))
             else:
@@ -259,6 +282,8 @@ def _parse_if_condition(cond):
 
 def analyze_if_condition(event, cond, extra_tools=()):
     """Analyze a hook entry's ``if`` condition. Returns [Finding]."""
+    if not isinstance(cond, str):
+        return [Finding("error", event, str(cond), "'if' condition must be a string")]
     tool, _glob = _parse_if_condition(cond)
     findings = []
     if tool is None:
@@ -307,6 +332,8 @@ def analyze_settings(data, extra_tools=()):
             severity="warn", event="", matcher="",
             reason="'disableAllHooks' is true: every hook below is dormant",
         ))
+    elif data.get("disableAllHooks") and not isinstance(data.get("disableAllHooks"), bool):
+        findings.append(Finding("warn", "", "", "'disableAllHooks' is not a boolean and likely has no effect"))
 
     seen = {}
     for event, entries in hooks.items():
@@ -336,6 +363,8 @@ def analyze_settings(data, extra_tools=()):
                     reason="matcher group is not an object"))
                 continue
             matcher = entry.get("matcher")
+            if matcher is not None and not isinstance(matcher, str):
+                findings.extend(analyze_matcher(event, matcher, extra_tools))
 
             # Old hook format: top-level "command" instead of nested "hooks"
             # array. Files with errors are skipped entirely.
@@ -352,8 +381,9 @@ def analyze_settings(data, extra_tools=()):
                 ))
                 continue
 
-            key = (event, matcher if matcher is not None else "")
-            seen[key] = seen.get(key, 0) + 1
+            if matcher is None or isinstance(matcher, str):
+                key = (event, matcher if matcher is not None else "")
+                seen[key] = seen.get(key, 0) + 1
 
             if (event in S.MATCHER_IGNORED_EVENTS
                     and matcher not in (None, "", "*")):
@@ -372,7 +402,9 @@ def analyze_settings(data, extra_tools=()):
                 matcher_for_domain = matcher
 
             hook_list = entry.get("hooks", [])
-            if isinstance(hook_list, list) and not hook_list:
+            if not isinstance(hook_list, list):
+                findings.append(Finding("error", event, str(matcher), "'hooks' must be an array"))
+            elif not hook_list:
                 findings.append(Finding(
                     severity="warn",
                     event=event,
@@ -383,21 +415,24 @@ def analyze_settings(data, extra_tools=()):
             elif isinstance(hook_list, list):
                 for hook in hook_list:
                     if not isinstance(hook, dict):
+                        findings.append(Finding("error", event, str(matcher), "hook entry is not an object"))
                         continue
-                    if hook.get("type") not in (None, "command"):
+                    if "type" in hook and hook["type"] not in ("command", "http", "mcp_tool", "prompt", "agent"):
                         findings.append(Finding(
                             severity="warn",
                             event=event,
                             matcher=str(matcher) if matcher is not None
                             else "(omitted)",
-                            reason="unknown hook type %r (expected 'command')"
+                            reason="unknown hook type %r"
                                    % (hook.get("type"),),
                         ))
-                    if "if" in hook and hook["if"]:
+                    if "if" in hook and (hook["if"] or not isinstance(hook["if"], str)):
                         findings.extend(analyze_if_condition(
                             event, hook["if"], extra_tools))
 
-            if matcher_for_domain is None:
+            if matcher is not None and not isinstance(matcher, str):
+                continue
+            if matcher_for_domain is None and event in S.MATCHER_IGNORED_EVENTS:
                 continue
             if event in S.MATCHER_IGNORED_EVENTS:
                 continue  # matcher ignored; nothing to simulate
@@ -418,6 +453,8 @@ def analyze_settings(data, extra_tools=()):
 
 def explain_matcher(pattern, event="PreToolUse", extra_tools=()):
     """Explain what one matcher would match for an event. Returns [Finding]."""
+    if pattern is not None and not isinstance(pattern, str):
+        return [Finding("error", event, str(pattern), "matcher must be a string")]
     if event not in S.KNOWN_EVENTS:
         return [Finding("error", event, pattern,
                         "unknown event %r" % event)]
