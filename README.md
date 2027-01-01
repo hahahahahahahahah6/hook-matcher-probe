@@ -1,4 +1,4 @@
-# hook-matcher-probe
+# hook-matcher-probe 0.2.0
 
 A stethoscope for Claude Code hook matchers: statically simulates every
 `matcher` in your `settings.json` and reports the ones that can **never fire**,
@@ -29,10 +29,15 @@ Requires Python 3.9+. Stdlib only — no dependencies.
 # Analyze a settings file (exit 1 if any matcher can never fire: CI-friendly)
 probe ~/.claude/settings.json
 probe .claude/settings.json --json
+cat settings.json | probe -
+python3 -m hook_matcher_probe settings.json
+probe --version
 
 # Test a single matcher without a file
 probe explain "mcp__lab"
 probe explain "Edit|Write" --event PostToolUse
+
+# Explain exits 1 for a never-fires or error finding, otherwise 0.
 
 # Teach it about your project-local tools
 probe settings.json --known-tools "MyTool,mcp__internal__deploy"
@@ -97,7 +102,7 @@ community-verified behavior:
 | Matcher | Meaning |
 |---|---|
 | `""`, `"*"`, omitted | matches everything |
-| letters/digits/`_`/`|` only | exact string (`|` = alternatives) |
+| letters/digits/`_`/`.`/`-`, separated by `|` | exact strings (`|` = alternatives) |
 | anything else | regex over the matched value (full-string match) |
 
 Events `UserPromptSubmit`, `PostToolBatch`, `Stop`, `CwdChanged`,
@@ -109,8 +114,9 @@ types, …). See also:
 and [the new matcher format](https://dev.to/jeremy_longshore/fixing-claude-code-hooks-the-new-matcher-format-3pep).
 
 Caveat: the runtime uses JavaScript regex syntax; this tool models it with
-Python `re.fullmatch`. The common cases are identical; exotic patterns may
-differ slightly.
+Python `re.fullmatch`. JavaScript named groups (`(?<name>...)`) are translated; Unicode property escapes (`\p{...}` and `\P{...}`) produce a warning because they cannot be verified. Other JavaScript syntax may differ.
+
+Hook types `command`, `http`, `mcp_tool`, `prompt`, and `agent` are recognized. Settings files may have a UTF-8 BOM. Scan exits 1 for never-fires or errors (unless `--no-fail` is used), and 2 for file or usage errors.
 
 ## License
 
