@@ -4,7 +4,7 @@ Grounded in the official Claude Code hooks reference (code.claude.com/docs/en/ho
 and community-verified behavior:
 
 - ``"*"``, ``""`` or an omitted matcher matches every occurrence.
-- A matcher containing only letters, digits, ``_`` or ``|`` is compared as an
+- A matcher containing only letters, digits, ``_``, ``.``, ``-`` or ``|`` is compared as an
   exact string (``|`` separates alternatives).
 - Any other character makes the matcher a regex over the matched value.
 - Several events (``Stop``, ``UserPromptSubmit``, ...) silently ignore matchers.
@@ -135,20 +135,20 @@ _DOMAIN_LABEL = {
 _BARE_MCP_PREFIX = re.compile(r"^mcp__(?!.*__)[A-Za-z0-9_-]+$")
 
 # A fully-qualified MCP tool name, e.g. "mcp__lab__run_tests".
-_FULL_MCP_TOOL = re.compile(r"^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_.-]+$")
+_FULL_MCP_TOOL = re.compile(r"^mcp__[A-Za-z0-9_.-]+__[A-Za-z0-9_.-]+$")
 
 # Synthetic MCP tool name used to sanity-check mcp__ regexes.
 _MCP_SYNTHETIC = "mcp__example-server__example_tool"
 
 # Characters that keep a matcher in "exact string" mode per the reference.
-_EXACT_CHARS = re.compile(r"[A-Za-z0-9_|]+")
+_EXACT_CHARS = re.compile(r"[A-Za-z0-9_.|-]+")
 
 
 def classify_matcher(matcher):
     """Classify a matcher string.
 
     Returns ("all", None) for "", "*" or None; ("exact", [parts]) when the
-    matcher contains only letters/digits/_/|; otherwise ("regex", pattern).
+    matcher contains only literal name characters and |; otherwise ("regex", pattern).
     """
     if matcher is None or matcher in ("", "*"):
         return ("all", None)
@@ -173,6 +173,9 @@ def looks_like_glob(pattern):
 
 def compile_regex(pattern):
     """Compile a matcher regex, returning (compiled, error_message)."""
+    if re.search(r"(?<!\\)(?:\\\\)*\\[pP]\{", pattern):
+        return None, "cannot verify JavaScript Unicode property escape"
+    pattern = re.sub(r"\(\?<([A-Za-z_$][\w$]*)>", r"(?P<\1>", pattern)
     try:
         return re.compile(pattern), ""
     except re.error as exc:
@@ -182,7 +185,7 @@ def compile_regex(pattern):
 def domain_for_event(event, extra_tools=()):
     """Return (values_or_None, label) for an event's matcher domain."""
     if event in TOOL_EVENTS:
-        values = list(MATCHER_DOMAINS[event]) + [t for t in extra_tools if t]
+        values = list(MATCHER_DOMAINS[event]) + [t for t in extra_tools if isinstance(t, str) and t]
         return values, _DOMAIN_LABEL.get(event, "tool names")
     values = MATCHER_DOMAINS.get(event)
     label = {
